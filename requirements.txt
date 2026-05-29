@@ -1,4 +1,6 @@
 langgraph
 langchain
+langchain-core
 dotenv
 langchain-google-genai
+langchain-groq
