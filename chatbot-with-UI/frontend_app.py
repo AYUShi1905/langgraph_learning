@@ -15,13 +15,44 @@ def add_threads(thread_id):
 def reset_chat():
 
     new_thread = generate_thread_id()
-
     st.session_state.thread_id = new_thread
 
     add_threads(new_thread)
-
     st.session_state.chat_data[new_thread] = []
 
+def generate_chat_title(chatbot, thread_id):
+
+    messages = st.session_state.chat_data[thread_id]
+    conversation = ""
+
+    for msg in messages:
+        if msg["role"] == "user":
+            conversation += msg["content"] + "\n"
+
+    prompt = f"""
+    Generate a short meaningful chat title
+    based on this conversation.
+
+    Rules:
+    - Max 5 words
+    - No quotes
+    - No punctuation
+    - Make it specific
+
+    Conversation:
+    {conversation}
+    """
+
+    response = chatbot.invoke(
+        {"messages": [HumanMessage(content=prompt)]},
+        config={"configurable": {"thread_id": f"title-{thread_id}"}}
+    )
+    title = response["messages"][-1].content.strip()
+
+    if not title:
+        title = "New Chat"
+
+    return title
 # ---------------------------- Title -----------------------------
 
 st.title("My Chatbot")
@@ -42,18 +73,23 @@ add_threads(st.session_state.thread_id)
 if st.session_state.thread_id not in st.session_state.chat_data:
     st.session_state.chat_data[st.session_state.thread_id] = []
 
+if "chat_titles" not in st.session_state:
+    st.session_state.chat_titles = {} 
+
 # ---------------------------- Sidebar -----------------------------
 
 st.sidebar.title("LangGraph Bot")
 
-if st.sidebar.button("New Chat"):
+if st.sidebar.button("New Chat",use_container_width='stretch'):
     reset_chat()
 
 st.sidebar.header("Recent Conversations")
 
 for thread_id in st.session_state.chat_threads:
 
-    if st.sidebar.button(str(thread_id)):
+    title = st.session_state.chat_titles.get(thread_id,"New Chat")
+
+    if st.sidebar.button(title, key=thread_id,use_container_width='stretch'):
         st.session_state.thread_id = thread_id
 
 # ---------------------------- Show Messages -----------------------------
@@ -105,3 +141,9 @@ if user_text:
             "content": ai_answer
         }
     )
+
+    message_count = len(st.session_state.chat_data[st.session_state.thread_id])
+
+    if message_count <= 6:
+        title = generate_chat_title(chatbot,st.session_state.thread_id)
+        st.session_state.chat_titles[st.session_state.thread_id] = title
