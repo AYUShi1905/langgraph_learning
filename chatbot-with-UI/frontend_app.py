@@ -1,7 +1,8 @@
 import streamlit as st
 from langchain_core.messages import HumanMessage
-from simple_chatbot import get_app
+from chatbot_backend import get_app
 import uuid
+from chatbot_backend import get_app, get_chat_history, get_all_threads
 
 # ---------------------------- Utility Functions -----------------------------
 
@@ -63,7 +64,8 @@ if "thread_id" not in st.session_state:
     st.session_state.thread_id = generate_thread_id()
 
 if "chat_threads" not in st.session_state:
-    st.session_state.chat_threads = []
+    threads = get_all_threads()
+    st.session_state.chat_threads = [t["id"] for t in threads]
 
 if "chat_data" not in st.session_state:
     st.session_state.chat_data = {}
@@ -71,7 +73,7 @@ if "chat_data" not in st.session_state:
 add_threads(st.session_state.thread_id)
 
 if st.session_state.thread_id not in st.session_state.chat_data:
-    st.session_state.chat_data[st.session_state.thread_id] = []
+    st.session_state.chat_data[st.session_state.thread_id] = get_chat_history(st.session_state.thread_id)
 
 if "chat_titles" not in st.session_state:
     st.session_state.chat_titles = {} 
@@ -82,6 +84,7 @@ st.sidebar.title("LangGraph Bot")
 
 if st.sidebar.button("New Chat",use_container_width='stretch'):
     reset_chat()
+    st.rerun()
 
 st.sidebar.header("Recent Conversations")
 
@@ -91,8 +94,12 @@ for thread_id in st.session_state.chat_threads:
 
     if st.sidebar.button(title, key=thread_id,use_container_width='stretch'):
         st.session_state.thread_id = thread_id
+        st.rerun()
 
 # ---------------------------- Show Messages -----------------------------
+
+if st.session_state.thread_id not in st.session_state.chat_data:
+    st.session_state.chat_data[st.session_state.thread_id] = get_chat_history(st.session_state.thread_id)
 
 for msg in st.session_state.chat_data[st.session_state.thread_id]:
 
