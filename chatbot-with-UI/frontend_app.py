@@ -1,8 +1,34 @@
 import streamlit as st
-from langchain_core.messages import HumanMessage
-from chatbot_backend import get_app
 import uuid
-from chatbot_backend import get_app, get_chat_history, get_all_threads
+from langchain_core.messages import HumanMessage
+import chatbot_backend
+
+# We define these locally to bypass potential import/caching issues with Streamlit
+
+def get_app():
+    return chatbot_backend.get_app()
+
+def get_chat_history(thread_id):
+    return chatbot_backend.get_chat_history(thread_id)
+
+def get_all_threads():
+    return chatbot_backend.get_all_threads()
+
+def get_chat_title(thread_id):
+    """Fetches the chat title from the backend, handling missing attribute gracefully."""
+    if hasattr(chatbot_backend, 'get_chat_title'):
+        return chatbot_backend.get_chat_title(thread_id)
+    
+    try:
+        app = get_app()
+        config = {"configurable": {"thread_id": f"title-{thread_id}"}}
+        state = app.get_state(config)
+        messages = state.values.get("messages", [])
+        if messages:
+            return messages[-1].content.strip()
+    except Exception:
+        pass
+    return "New Chat"
 
 # ---------------------------- Utility Functions -----------------------------
 
@@ -21,7 +47,7 @@ def reset_chat():
     add_threads(new_thread)
     st.session_state.chat_data[new_thread] = []
 
-def generate_chat_title(chatbot, thread_id):
+def generate_chat_title_llm(chatbot, thread_id):
 
     messages = st.session_state.chat_data[thread_id]
     conversation = ""
@@ -76,7 +102,7 @@ if st.session_state.thread_id not in st.session_state.chat_data:
     st.session_state.chat_data[st.session_state.thread_id] = get_chat_history(st.session_state.thread_id)
 
 if "chat_titles" not in st.session_state:
-    st.session_state.chat_titles = {} 
+    st.session_state.chat_titles = {tid: get_chat_title(tid) for tid in st.session_state.chat_threads}
 
 # ---------------------------- Sidebar -----------------------------
 
@@ -152,5 +178,12 @@ if user_text:
     message_count = len(st.session_state.chat_data[st.session_state.thread_id])
 
     if message_count <= 6:
-        title = generate_chat_title(chatbot,st.session_state.thread_id)
-        st.session_state.chat_titles[st.session_state.thread_id] = title
+        try:
+            old_title = st.session_state.chat_titles.get(st.session_state.thread_id, "New Chat")
+            title = generate_chat_title_llm(chatbot, st.session_state.thread_id)
+            
+            if title != old_title:
+                st.session_state.chat_titles[st.session_state.thread_id] = title
+                st.rerun()
+        except Exception as e:
+            st.error(f"Error generating title: {e}")

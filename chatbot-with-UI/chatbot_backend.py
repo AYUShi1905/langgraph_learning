@@ -55,27 +55,13 @@ workflow = graph.compile(checkpointer=checkpointer)
 def get_app():
     return workflow
 
-def chat():
-    print("type 'quit', 'exit', or 'q' to stop the chat.\n")
-    
-    thread_id = "1"
-    config = {"configurable": {"thread_id": thread_id}}
-    
-    while True:
-
-        user_input = input("User: ")
-
-        if user_input.lower() in ["quit", "exit", "q"]:
-            print("Bot: Goodbye!")
-            break
-
-        state = workflow.invoke(
-            {"messages": [HumanMessage(content=user_input)]},
-            config=config
-        )
-
-        print("\nBot:", state["messages"][-1].content)
-        print("-" * 30)
+def get_chat_title(thread_id: str):
+    config = {"configurable": {"thread_id": f"title-{thread_id}"}}
+    state = workflow.get_state(config)
+    messages = state.values.get("messages", [])
+    if messages:
+        return messages[-1].content.strip()
+    return "New Chat"
 
 def get_chat_history(thread_id: str):
 
@@ -114,6 +100,28 @@ def get_all_threads():
             thread_ids.add(thread_id)
 
     return [{"id": tid} for tid in thread_ids]
+
+def chat():
+    print("type 'quit', 'exit', or 'q' to stop the chat.\n")
+    
+    thread_id = "1"
+    config = {"configurable": {"thread_id": thread_id}}
+    
+    while True:
+
+        user_input = input("User: ")
+
+        if user_input.lower() in ["quit", "exit", "q"]:
+            print("Bot: Goodbye!")
+            break
+
+        state = workflow.invoke(
+            {"messages": [HumanMessage(content=user_input)]},
+            config=config
+        )
+
+        print("\nBot:", state["messages"][-1].content)
+        print("-" * 30)
 
 if __name__ == "__main__":
     chat()
