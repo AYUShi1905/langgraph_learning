@@ -1,189 +1,117 @@
 import streamlit as st
 import uuid
 from langchain_core.messages import HumanMessage
-import chatbot_backend
+from chatbot_backend import workflow, get_chat_history, get_all_threads, get_chat_title
 
-# We define these locally to bypass potential import/caching issues with Streamlit
-
-def get_app():
-    return chatbot_backend.get_app()
-
-def get_chat_history(thread_id):
-    return chatbot_backend.get_chat_history(thread_id)
-
-def get_all_threads():
-    return chatbot_backend.get_all_threads()
-
-def get_chat_title(thread_id):
-    """Fetches the chat title from the backend, handling missing attribute gracefully."""
-    if hasattr(chatbot_backend, 'get_chat_title'):
-        return chatbot_backend.get_chat_title(thread_id)
-    
-    try:
-        app = get_app()
-        config = {"configurable": {"thread_id": f"title-{thread_id}"}}
-        state = app.get_state(config)
-        messages = state.values.get("messages", [])
-        if messages:
-            return messages[-1].content.strip()
-    except Exception:
-        pass
-    return "New Chat"
-
-# ---------------------------- Utility Functions -----------------------------
+# ------------------------------ Utility functions -------------------------------------
 
 def generate_thread_id():
     return str(uuid.uuid4())
-
-def add_threads(thread_id):
-    if thread_id not in st.session_state.chat_threads:
-        st.session_state.chat_threads.insert(0, thread_id)
 
 def reset_chat():
 
     new_thread = generate_thread_id()
     st.session_state.thread_id = new_thread
 
-    add_threads(new_thread)
+    if new_thread not in st.session_state.chat_threads:
+        st.session_state.chat_threads.insert(0, new_thread)
+
     st.session_state.chat_data[new_thread] = []
 
-def generate_chat_title_llm(chatbot, thread_id):
+def generate_title_llm(thread_id):
 
     messages = st.session_state.chat_data[thread_id]
-    conversation = ""
 
-    for msg in messages:
-        if msg["role"] == "user":
-            conversation += msg["content"] + "\n"
+    conversation = "\n".join([m["content"] for m in messages if m["role"] == "user"])
 
-    prompt = f"""
-    Generate a short meaningful chat title
-    based on this conversation.
-
-    Rules:
-    - Max 5 words
-    - No quotes
-    - No punctuation
-    - Make it specific
-
-    Conversation:
-    {conversation}
-    """
-
-    response = chatbot.invoke(
+    prompt = f"Generate a short (max 5 words), specific title for this conversation:\n{conversation}"
+    
+    response = workflow.invoke(
         {"messages": [HumanMessage(content=prompt)]},
         config={"configurable": {"thread_id": f"title-{thread_id}"}}
     )
-    title = response["messages"][-1].content.strip()
+    return response["messages"][-1].content.strip() or "New Chat"
 
-    if not title:
-        title = "New Chat"
-
-    return title
-# ---------------------------- Title -----------------------------
+# ------------------------------------session -------------------------------------
 
 st.title("My Chatbot")
-
-# ---------------------------- Session State -----------------------------
 
 if "thread_id" not in st.session_state:
     st.session_state.thread_id = generate_thread_id()
 
 if "chat_threads" not in st.session_state:
-    threads = get_all_threads()
-    st.session_state.chat_threads = [t["id"] for t in threads]
+    st.session_state.chat_threads = [t["id"] for t in get_all_threads()]
 
 if "chat_data" not in st.session_state:
     st.session_state.chat_data = {}
 
-add_threads(st.session_state.thread_id)
+if "chat_titles" not in st.session_state:
+    st.session_state.chat_titles = {tid: get_chat_title(tid) for tid in st.session_state.chat_threads}
+
+if st.session_state.thread_id not in st.session_state.chat_threads:
+    st.session_state.chat_threads.insert(0, st.session_state.thread_id)
 
 if st.session_state.thread_id not in st.session_state.chat_data:
     st.session_state.chat_data[st.session_state.thread_id] = get_chat_history(st.session_state.thread_id)
 
-if "chat_titles" not in st.session_state:
-    st.session_state.chat_titles = {tid: get_chat_title(tid) for tid in st.session_state.chat_threads}
-
-# ---------------------------- Sidebar -----------------------------
+# ------------------------------ Sidebar ------------------------------------------
 
 st.sidebar.title("LangGraph Bot")
 
-if st.sidebar.button("New Chat",use_container_width='stretch'):
+if st.sidebar.button("New Chat", use_container_width=True):
     reset_chat()
     st.rerun()
 
 st.sidebar.header("Recent Conversations")
 
-for thread_id in st.session_state.chat_threads:
+for tid in st.session_state.chat_threads:
 
-    title = st.session_state.chat_titles.get(thread_id,"New Chat")
+    title = st.session_state.chat_titles.get(tid, "Untitled")
 
-    if st.sidebar.button(title, key=thread_id,use_container_width='stretch'):
-        st.session_state.thread_id = thread_id
+    if st.sidebar.button(title, key=tid, use_container_width=True):
+        st.session_state.thread_id = tid
         st.rerun()
 
-# ---------------------------- Show Messages -----------------------------
-
-if st.session_state.thread_id not in st.session_state.chat_data:
-    st.session_state.chat_data[st.session_state.thread_id] = get_chat_history(st.session_state.thread_id)
+# --------------------------- Chat Interface -------------------------------------
 
 for msg in st.session_state.chat_data[st.session_state.thread_id]:
 
     with st.chat_message(msg["role"]):
         st.write(msg["content"])
 
-# ---------------------------- Chat Input -----------------------------
-
-user_text = st.chat_input("Type your message here...")
+user_text = st.chat_input("Type your message...")
 
 if user_text:
-
     with st.chat_message("user"):
         st.write(user_text)
+    
+    st.session_state.chat_data[st.session_state.thread_id].append({
+        "role": "user", 
+        "content": user_text})
 
-    st.session_state.chat_data[st.session_state.thread_id].append(
-        {
-            "role": "user",
-            "content": user_text
-        }
-    )
+    def stream_response():
+        config = {"configurable": {"thread_id": st.session_state.thread_id}}
 
-    chatbot = get_app()
-
-    config = {"configurable": {"thread_id": st.session_state.thread_id}
-    }
-
-    def stream_generator():
-
-        for chunk, metadata in chatbot.stream(
+        for chunk, metadata in workflow.stream(
             {"messages": [HumanMessage(content=user_text)]},
             config=config,
             stream_mode="messages"
         ):
-
             if metadata["langgraph_node"] == "chatbot":
                 yield chunk.content
 
     with st.chat_message("assistant"):
+        ai_answer = st.write_stream(stream_response())
 
-        ai_answer = st.write_stream(stream_generator())
+    st.session_state.chat_data[st.session_state.thread_id].append({"role": "assistant", "content": ai_answer})
 
-    st.session_state.chat_data[st.session_state.thread_id].append(
-        {
-            "role": "assistant",
-            "content": ai_answer
-        }
-    )
-
-    message_count = len(st.session_state.chat_data[st.session_state.thread_id])
-
-    if message_count <= 6:
+    if len(st.session_state.chat_data[st.session_state.thread_id]) <= 6:
         try:
-            old_title = st.session_state.chat_titles.get(st.session_state.thread_id, "New Chat")
-            title = generate_chat_title_llm(chatbot, st.session_state.thread_id)
-            
-            if title != old_title:
-                st.session_state.chat_titles[st.session_state.thread_id] = title
+            new_title = generate_title_llm(st.session_state.thread_id)
+
+            if new_title != st.session_state.chat_titles.get(st.session_state.thread_id):
+                st.session_state.chat_titles[st.session_state.thread_id] = new_title
                 st.rerun()
-        except Exception as e:
-            st.error(f"Error generating title: {e}")
+
+        except Exception:
+            pass
