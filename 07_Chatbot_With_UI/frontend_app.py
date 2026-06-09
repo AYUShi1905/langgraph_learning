@@ -90,7 +90,10 @@ if user_text:
         "content": user_text})
 
     def stream_response():
-        config = {"configurable": {"thread_id": st.session_state.thread_id}}
+        config = {
+            "configurable": {"thread_id": st.session_state.thread_id},
+            "run_name": "Chatbot_Streaming_Workflow"
+        }
 
         for chunk, metadata in workflow.stream(
             {"messages": [HumanMessage(content=user_text)]},

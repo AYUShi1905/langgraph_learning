@@ -25,7 +25,7 @@ llm = ChatGroq(model="llama-3.1-8b-instant", api_key=os.getenv("GROQ_API_KEY"))
 
 def chatbot_node(state: ChatState):
 
-    response = llm.invoke(state['messages'])
+    response = llm.invoke(state['messages'], config={"run_name": "Main_Chatbot_LLM"})
     return {"messages": [response]}
 
 graph = StateGraph(ChatState)
