@@ -90,9 +90,11 @@ if user_text:
         "content": user_text})
 
     def stream_response():
+        chat_title =st.session_state.chat_titles.get(st.session_state.thread_id, "New Chat")
         config = {
             "configurable": {"thread_id": st.session_state.thread_id},
-            "run_name": "Chatbot_Streaming_Workflow"
+            "run_name": "Chat_runs",
+            "metadata": {"thread_id": st.session_state.thread_id},
         }
 
         for chunk, metadata in workflow.stream(
