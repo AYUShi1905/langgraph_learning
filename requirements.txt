@@ -10,3 +10,6 @@ langchain-text-splitters
 
 pypdf
 faiss-cpu
+
+fastapi
+uvicorn
