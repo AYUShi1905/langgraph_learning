@@ -10,7 +10,8 @@ from langchain_core.messages import SystemMessage, HumanMessage
 from langgraph.graph import StateGraph, START, END
 from dotenv import load_dotenv, find_dotenv
 
-from email_utils import fetch_unread_emails, send_reply
+# Updated import to use the new package structure
+from app.utils import fetch_unread_emails, send_reply
 
 # Initialize logger for the backend
 logger = logging.getLogger("email_agent.backend")
@@ -232,7 +233,7 @@ def draft_reply_node(state: EmailAgentState) -> dict:
         return {"response": "I couldn't find any matching unread email in your inbox to reply to."}
         
     # Extract user name from environment or default to "Ayushi"
-    user_name = os.getenv("USER_NAME", "Evara")
+    user_name = os.getenv("USER_NAME", "Ayushi")
     email_user = os.getenv("EMAIL_USER", "")
     
     # Try to parse recipient's name from sender string (e.g., "John Doe <john@gmail.com>" -> "John")

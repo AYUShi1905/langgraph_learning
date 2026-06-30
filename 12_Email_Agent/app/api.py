@@ -22,9 +22,9 @@ if dotenv_path:
 else:
     logger.warning("No .env file found by find_dotenv() in API startup")
 
-# Now import utilities and agent logic (which will inherit the env loaded above)
-from email_utils import fetch_unread_emails, send_reply
-from email_agent_backend import email_agent
+# Updated imports to use the new package structure
+from app.utils import fetch_unread_emails, send_reply
+from app.backend import email_agent
 
 app = FastAPI(title="AI Email Assistant API")
 
@@ -238,8 +238,3 @@ def api_send_reply(req: SendReplyRequest):
     except Exception as e:
         logger.error(f"API /emails/send - Failed: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to send email: {str(e)}")
-
-if __name__ == "__main__":
-    import uvicorn
-    print("Starting FastAPI server...")
-    uvicorn.run("email_agent_api:app", host="127.0.0.1", port=8000, reload=True)
