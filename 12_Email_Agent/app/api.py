@@ -23,7 +23,7 @@ else:
     logger.warning("No .env file found by find_dotenv() in API startup")
 
 # Updated imports to use the new package structure
-from app.utils import fetch_unread_emails, send_reply
+from app.utils import fetch_unread_emails, send_reply, delete_email_by_id
 from app.backend import email_agent
 
 app = FastAPI(title="AI Email Assistant API")
@@ -52,6 +52,10 @@ class DraftReplyRequest(BaseModel):
 class SendReplyRequest(BaseModel):
     thread_id: str
     approve: bool
+
+class DeleteEmailRequest(BaseModel):
+    thread_id: str
+    email_id: str
 
 @app.post("/emails/check")
 def api_check_emails(req: CheckEmailsRequest):
@@ -238,3 +242,62 @@ def api_send_reply(req: SendReplyRequest):
     except Exception as e:
         logger.error(f"API /emails/send - Failed: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to send email: {str(e)}")
+
+@app.post("/emails/delete")
+def api_delete_email(req: DeleteEmailRequest) -> dict:
+    """
+    Step 4: Delete an unwanted email. Moves it to Gmail's Trash folder via IMAP
+    and removes it from the stored session emails in MongoDB.
+    """
+    logger.info(f"API /emails/delete - Initiating deletion for thread: {req.thread_id}, email_id: {req.email_id}")
+    
+    # Retrieve session state from MongoDB
+    session = sessions_col.find_one({"thread_id": req.thread_id})
+    if not session:
+        logger.warning(f"API /emails/delete - Session thread '{req.thread_id}' not found.")
+        raise HTTPException(status_code=404, detail="Session thread not found.")
+        
+    try:
+        # Move email to trash via IMAP
+        delete_email_by_id(req.email_id)
+        
+        # Filter out the deleted email from the session list
+        emails = session.get("emails", [])
+        updated_emails = [e for e in emails if str(e.get("id")) != str(req.email_id)]
+        
+        # If the deleted email was the target of an active draft, reset the draft status
+        target_email = session.get("target_email")
+        reply_draft = session.get("reply_draft")
+        status = session.get("status")
+        
+        if target_email and str(target_email.get("id")) == str(req.email_id):
+            logger.info("Deleted email was active reply target. Resetting reply draft state.")
+            target_email = None
+            reply_draft = None
+            status = "waiting_for_user_selection"
+            
+        # Save updated state to MongoDB
+        sessions_col.update_one(
+            {"thread_id": req.thread_id},
+            {
+                "$set": {
+                    "emails": updated_emails,
+                    "target_email": target_email,
+                    "reply_draft": reply_draft,
+                    "status": status,
+                    "last_updated": datetime.utcnow()
+                }
+            }
+        )
+        logger.info(f"API /emails/delete - Successfully deleted email {req.email_id} and updated database session.")
+        
+        return {
+            "thread_id": req.thread_id,
+            "status": status,
+            "emails": updated_emails,
+            "message": "Email successfully deleted."
+        }
+        
+    except Exception as e:
+        logger.error(f"API /emails/delete - Failed to delete email: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to delete email: {str(e)}")

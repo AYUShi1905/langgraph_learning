@@ -180,3 +180,43 @@ def send_reply(to_email, original_subject, original_msg_id, reply_body):
         return True
     finally:
         server.quit()
+
+def delete_email_by_id(email_id: str) -> bool:
+    """
+    Moves an email to the '[Gmail]/Trash' folder and flags it as deleted in INBOX.
+    If the trash folder does not exist or fails, falls back to direct deletion from INBOX.
+
+    Parameters:
+    email_id (str): The IMAP sequence ID of the email to be deleted.
+
+    Returns:
+    bool: True if the email was successfully deleted/moved, raises an exception otherwise.
+    """
+    logger.info(f"Initiating delete/trash process for email ID: {email_id}")
+    mail = connect_imap()
+    try:
+        mail.select("INBOX")
+        trash_folder = "[Gmail]/Trash"
+        logger.info(f"Attempting to copy email ID {email_id} to {trash_folder}...")
+        copy_status, _ = mail.copy(email_id, trash_folder)
+        if copy_status == "OK":
+            logger.info(f"Copy to {trash_folder} succeeded. Flagging original email ID {email_id} as \\Deleted...")
+            mail.store(email_id, "+FLAGS", "\\Deleted")
+            mail.expunge()
+            logger.info(f"Successfully moved email ID {email_id} to Trash and expunged from INBOX.")
+            return True
+        else:
+            logger.warning(f"Failed to copy email ID {email_id} to {trash_folder}. Status: {copy_status}. Falling back to direct deletion.")
+            mail.store(email_id, "+FLAGS", "\\Deleted")
+            mail.expunge()
+            logger.info(f"Successfully deleted email ID {email_id} directly from INBOX.")
+            return True
+    except Exception as e:
+        logger.error(f"Error occurred during deletion of email ID {email_id}: {e}", exc_info=True)
+        raise e
+    finally:
+        try:
+            mail.logout()
+        except Exception:
+            pass
+

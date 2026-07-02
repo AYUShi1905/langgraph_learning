@@ -92,6 +92,34 @@ if st.session_state.emails:
                 if st.button("✍️ Reply", key=f"btn_{email['id']}", use_container_width=True):
                     st.session_state.selected_email = email
                     st.session_state.draft_reply = None  # Reset draft editor
+                
+                # Delete Email Popover for Confirmation
+                with st.popover("🗑️ Delete", use_container_width=True):
+                    st.write("⚠️ **Are you sure you want to move this email to Gmail Trash?**")
+                    if st.button("Yes, Delete", key=f"confirm_delete_{email['id']}", type="primary", use_container_width=True):
+                        with st.spinner("Deleting email..."):
+                            try:
+                                response = requests.post(
+                                    f"{API_BASE_URL}/emails/delete",
+                                    json={
+                                        "thread_id": st.session_state.thread_id,
+                                        "email_id": email["id"]
+                                    }
+                                )
+                                if response.status_code == 200:
+                                    data = response.json()
+                                    # Update session emails directly from response
+                                    st.session_state.emails = data.get("emails", [])
+                                    # If the currently selected email was deleted, reset selection
+                                    if st.session_state.selected_email and str(st.session_state.selected_email.get("id")) == str(email["id"]):
+                                        st.session_state.selected_email = None
+                                        st.session_state.draft_reply = None
+                                    st.toast("🗑️ Email successfully deleted!")
+                                    st.rerun()
+                                else:
+                                    st.error(f"Failed to delete: {response.json().get('detail')}")
+                            except Exception as e:
+                                st.error(f"Error connecting to backend: {str(e)}")
 
             # If the email contains an AI-generated summary, show it
             if email.get("summary"):
