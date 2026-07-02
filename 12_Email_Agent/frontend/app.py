@@ -14,6 +14,9 @@ st.set_page_config(
 # -------------------------------------------------------------
 # Session State Initialization
 # -------------------------------------------------------------
+if "user_id" not in st.session_state:
+    st.session_state.user_id = "default_user"
+
 if "thread_id" not in st.session_state:
     st.session_state.thread_id = str(uuid.uuid4())
 
@@ -28,11 +31,50 @@ if "draft_reply" not in st.session_state:
 
 # Title
 st.title("✉️ AI Email Assistant")
-st.caption(f"Session Thread ID: `{st.session_state.thread_id}` (Synced with MongoDB)")
+st.caption(f"Active User: `{st.session_state.user_id}` | Session Thread ID: `{st.session_state.thread_id}` (Synced with MongoDB)")
 
-# Sidebar config
-st.sidebar.header("Settings")
-if st.sidebar.button("Reset Session / New Thread"):
+# -------------------------------------------------------------
+# Sidebar Configuration
+# -------------------------------------------------------------
+st.sidebar.header("User Settings")
+
+# User ID input to enable dynamic user isolation
+user_id_input = st.sidebar.text_input("User ID", value=st.session_state.user_id)
+if user_id_input != st.session_state.user_id:
+    st.session_state.user_id = user_id_input
+    # Reset thread context on user change to prevent state leakage
+    st.session_state.thread_id = str(uuid.uuid4())
+    st.session_state.emails = []
+    st.session_state.selected_email = None
+    st.session_state.draft_reply = None
+    st.rerun()
+
+# Expandable email configuration for the selected User ID
+with st.sidebar.expander("⚙️ Configure Gmail Credentials"):
+    cfg_email = st.text_input("Gmail Address", placeholder="e.g. user@gmail.com")
+    cfg_password = st.text_input("Gmail App Password", type="password", placeholder="16-character app password")
+    if st.button("Save Credentials", use_container_width=True):
+        if not cfg_email or not cfg_password:
+            st.error("Please fill in both fields.")
+        else:
+            with st.spinner("Configuring..."):
+                try:
+                    response = requests.post(
+                        f"{API_BASE_URL}/users/configure",
+                        json={
+                            "user_id": st.session_state.user_id,
+                            "email_user": cfg_email,
+                            "email_pass": cfg_password
+                        }
+                    )
+                    if response.status_code == 200:
+                        st.success("Credentials saved successfully!")
+                    else:
+                        st.error(f"Failed to configure: {response.json().get('detail')}")
+                except Exception as e:
+                    st.error(f"Error connecting to backend: {str(e)}")
+
+if st.sidebar.button("Reset Session / New Thread", use_container_width=True):
     st.session_state.thread_id = str(uuid.uuid4())
     st.session_state.emails = []
     st.session_state.selected_email = None
@@ -42,10 +84,10 @@ if st.sidebar.button("Reset Session / New Thread"):
 st.sidebar.markdown(
     """
     ### How to use:
-    1. Click **Fetch Unread Emails** to load latest unread emails.
-    2. Click **Reply** under any email card to open the composer.
-    3. Enter your drafting instructions and generate a draft.
-    4. Review and click **Confirm & Send** to reply directly!
+    1. Enter your custom **User ID** (e.g. your name).
+    2. Expand **Configure Gmail Credentials** to save your Gmail account detail.
+    3. Click **Fetch Unread Emails** to load the inbox.
+    4. Click **Reply** to open the reply composer, or click **Delete** to move it to Trash.
     """
 )
 
@@ -57,7 +99,10 @@ if st.button("🔄 Fetch Unread Emails", type="primary", use_container_width=Tru
         try:
             response = requests.post(
                 f"{API_BASE_URL}/emails/check",
-                json={"thread_id": st.session_state.thread_id}
+                json={
+                    "user_id": st.session_state.user_id,
+                    "thread_id": st.session_state.thread_id
+                }
             )
             if response.status_code == 200:
                 data = response.json()
@@ -102,6 +147,7 @@ if st.session_state.emails:
                                 response = requests.post(
                                     f"{API_BASE_URL}/emails/delete",
                                     json={
+                                        "user_id": st.session_state.user_id,
                                         "thread_id": st.session_state.thread_id,
                                         "email_id": email["id"]
                                     }
@@ -157,6 +203,7 @@ if st.session_state.selected_email:
                         response = requests.post(
                             f"{API_BASE_URL}/emails/draft",
                             json={
+                                "user_id": st.session_state.user_id,
                                 "thread_id": st.session_state.thread_id,
                                 "email_id": selected["id"],
                                 "reply_instruction": instruction
@@ -200,6 +247,7 @@ if st.session_state.draft_reply:
                     response = requests.post(
                         f"{API_BASE_URL}/emails/send",
                         json={
+                            "user_id": st.session_state.user_id,
                             "thread_id": st.session_state.thread_id,
                             "approve": True
                         }

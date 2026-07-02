@@ -1,14 +1,16 @@
-import imaplib
-import smtplib
 import email
-from email.policy import default
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
 from email.header import decode_header
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from email.policy import default
+import imaplib
+import logging
 import os
 import re
-import logging
+import smtplib
+
 from dotenv import load_dotenv, find_dotenv
+
 
 # Initialize logging
 logger = logging.getLogger("email_agent.utils")
@@ -41,25 +43,42 @@ def decode_mime_header(header_value):
         logger.error(f"Error decoding mime header: {e}")
         return str(header_value)
 
-def connect_imap():
-    email_user = os.getenv("EMAIL_USER")
-    email_pass = os.getenv("EMAIL_APP_PASSWORD")
-    if not email_user or not email_pass:
-        raise ValueError("EMAIL_USER and EMAIL_APP_PASSWORD must be configured in environment or .env file.")
+def connect_imap(email_user: str = None, email_pass: str = None) -> imaplib.IMAP4_SSL:
+    """
+    Establishes an IMAP SSL connection to Gmail.
+
+    Parameters:
+    email_user (str, optional): User email address. Defaults to environment variable.
+    email_pass (str, optional): Gmail app password. Defaults to environment variable.
+
+    Returns:
+    imaplib.IMAP4_SSL: Logged-in IMAP client instance.
+    """
+    user = email_user or os.getenv("EMAIL_USER")
+    password = email_pass or os.getenv("EMAIL_APP_PASSWORD")
+    if not user or not password:
+        raise ValueError("EMAIL_USER and EMAIL_APP_PASSWORD must be configured in environment or passed.")
     
-    logger.info(f"Connecting to imap.gmail.com as {email_user}...")
+    logger.info(f"Connecting to imap.gmail.com as {user}...")
     mail = imaplib.IMAP4_SSL("imap.gmail.com")
-    mail.login(email_user, email_pass)
+    mail.login(user, password)
     logger.info("IMAP connection and login successful.")
     return mail
 
-def fetch_unread_emails(limit=5):
+def fetch_unread_emails(email_user: str = None, email_pass: str = None, limit: int = 5) -> list:
     """
     Fetches the latest unread emails from the inbox.
-    Returns a list of dicts: [{id, message_id, subject, sender, date, body}]
+
+    Parameters:
+    email_user (str, optional): User email address.
+    email_pass (str, optional): Gmail app password.
+    limit (int, optional): Maximum number of emails to fetch. Defaults to 5.
+
+    Returns:
+    list: List of dicts representing unread emails: [{id, message_id, subject, sender, date, body}]
     """
     logger.info(f"Fetching unread emails (limit={limit})...")
-    mail = connect_imap()
+    mail = connect_imap(email_user, email_pass)
     try:
         mail.select("INBOX")
         
@@ -142,15 +161,33 @@ def fetch_unread_emails(limit=5):
         except Exception:
             pass
 
-def send_reply(to_email, original_subject, original_msg_id, reply_body):
+def send_reply(
+    to_email: str,
+    original_subject: str,
+    original_msg_id: str,
+    reply_body: str,
+    email_user: str = None,
+    email_pass: str = None
+) -> bool:
     """
     Sends a reply to an email using SMTP.
     Automatically formats Subject (Re:) and handles threading headers (In-Reply-To, References).
+
+    Parameters:
+    to_email (str): Recipient email address.
+    original_subject (str): Subject of original email.
+    original_msg_id (str): Message-ID of original email.
+    reply_body (str): Content of the reply email.
+    email_user (str, optional): Sender email address.
+    email_pass (str, optional): Gmail app password.
+
+    Returns:
+    bool: True if SMTP send is successful.
     """
-    email_user = os.getenv("EMAIL_USER")
-    email_pass = os.getenv("EMAIL_APP_PASSWORD")
-    if not email_user or not email_pass:
-        raise ValueError("EMAIL_USER and EMAIL_APP_PASSWORD must be configured in environment or .env file.")
+    user = email_user or os.getenv("EMAIL_USER")
+    password = email_pass or os.getenv("EMAIL_APP_PASSWORD")
+    if not user or not password:
+        raise ValueError("EMAIL_USER and EMAIL_APP_PASSWORD must be configured in environment or passed.")
         
     subject = original_subject
     if not subject.lower().startswith("re:"):
@@ -158,7 +195,7 @@ def send_reply(to_email, original_subject, original_msg_id, reply_body):
         
     logger.info(f"Constructing SMTP reply message to: {to_email}")
     msg = MIMEMultipart()
-    msg["From"] = email_user
+    msg["From"] = user
     msg["To"] = to_email
     msg["Subject"] = subject
     
@@ -173,7 +210,7 @@ def send_reply(to_email, original_subject, original_msg_id, reply_body):
     logger.info("Connecting to smtp.gmail.com on port 465...")
     server = smtplib.SMTP_SSL("smtp.gmail.com", 465)
     try:
-        server.login(email_user, email_pass)
+        server.login(user, password)
         logger.info("SMTP login successful. Sending message...")
         server.send_message(msg)
         logger.info("SMTP message sent successfully.")
@@ -181,19 +218,21 @@ def send_reply(to_email, original_subject, original_msg_id, reply_body):
     finally:
         server.quit()
 
-def delete_email_by_id(email_id: str) -> bool:
+def delete_email_by_id(email_id: str, email_user: str = None, email_pass: str = None) -> bool:
     """
     Moves an email to the '[Gmail]/Trash' folder and flags it as deleted in INBOX.
     If the trash folder does not exist or fails, falls back to direct deletion from INBOX.
 
     Parameters:
     email_id (str): The IMAP sequence ID of the email to be deleted.
+    email_user (str, optional): User email address.
+    email_pass (str, optional): Gmail app password.
 
     Returns:
     bool: True if the email was successfully deleted/moved, raises an exception otherwise.
     """
     logger.info(f"Initiating delete/trash process for email ID: {email_id}")
-    mail = connect_imap()
+    mail = connect_imap(email_user, email_pass)
     try:
         mail.select("INBOX")
         trash_folder = "[Gmail]/Trash"

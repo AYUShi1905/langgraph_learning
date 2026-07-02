@@ -2,10 +2,12 @@ import os
 import uuid
 import logging
 from datetime import datetime
+
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from pymongo import MongoClient
 from dotenv import load_dotenv, find_dotenv
+
 
 # Configure basic logging for the API to output to console/stdout
 logging.basicConfig(
@@ -34,37 +36,114 @@ if not MONGO_URI:
     logger.error("MONGO_URI is missing from environment/env files.")
     raise ValueError("MONGO_URI must be configured in environment or .env file.")
 
-logger.info(f"Connecting to MongoDB...")
+logger.info("Connecting to MongoDB...")
 db_client = MongoClient(MONGO_URI)
 db = db_client["email_agent_db"]
 sessions_col = db["sessions"]
+users_col = db["users"]
 logger.info("Connected to MongoDB successfully.")
 
-# Pydantic models for request bodies
+# -------------------------------------------------------------
+# Helper Functions
+# -------------------------------------------------------------
+def get_user_credentials(user_id: str) -> tuple:
+    """
+    Retrieves the email credentials for a specific user.
+    Falls back to environment variables if not configured in database.
+
+    Parameters:
+    user_id (str): The unique identifier of the user.
+
+    Returns:
+    tuple: (email_user, email_pass) which can be None if not set.
+    """
+    logger.info(f"Retrieving credentials for user: {user_id}")
+    user_profile = users_col.find_one({"user_id": user_id})
+    if user_profile:
+        logger.info(f"Found database credentials for user: {user_id}")
+        return user_profile.get("email_user"), user_profile.get("email_pass")
+    
+    logger.info(f"No database credentials found for user: {user_id}. Falling back to default env variables.")
+    email_user = os.getenv("EMAIL_USER")
+    email_pass = os.getenv("EMAIL_APP_PASSWORD")
+    return email_user, email_pass
+
+# -------------------------------------------------------------
+# Pydantic Request Models
+# -------------------------------------------------------------
+class ConfigureUserRequest(BaseModel):
+    user_id: str
+    email_user: str
+    email_pass: str
+
 class CheckEmailsRequest(BaseModel):
+    user_id: str
     thread_id: str = None  # If not provided, we will generate one
 
 class DraftReplyRequest(BaseModel):
+    user_id: str
     thread_id: str
     email_id: str
     reply_instruction: str
 
 class SendReplyRequest(BaseModel):
+    user_id: str
     thread_id: str
     approve: bool
 
 class DeleteEmailRequest(BaseModel):
+    user_id: str
     thread_id: str
     email_id: str
 
+# -------------------------------------------------------------
+# API Endpoints
+# -------------------------------------------------------------
+@app.post("/users/configure")
+def api_configure_user(req: ConfigureUserRequest) -> dict:
+    """
+    Configures or updates email credentials for a specific user ID.
+    """
+    logger.info(f"API /users/configure - Configuring credentials for user: {req.user_id}")
+    try:
+        users_col.update_one(
+            {"user_id": req.user_id},
+            {
+                "$set": {
+                    "user_id": req.user_id,
+                    "email_user": req.email_user,
+                    "email_pass": req.email_pass,
+                    "last_updated": datetime.utcnow()
+                }
+            },
+            upsert=True
+        )
+        logger.info(f"API /users/configure - Successfully configured user: {req.user_id}")
+        return {
+            "user_id": req.user_id,
+            "status": "success",
+            "message": "Credentials configured successfully."
+        }
+    except Exception as e:
+        logger.error(f"API /users/configure - Failed to configure user: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to configure credentials: {str(e)}")
+
 @app.post("/emails/check")
-def api_check_emails(req: CheckEmailsRequest):
+def api_check_emails(req: CheckEmailsRequest) -> dict:
     """
     Step 1: Check inbox, retrieve unread emails, auto-summarize long ones,
-    and persist results in MongoDB under a thread_id.
+    and persist results in MongoDB under a thread_id and user_id.
     """
     thread_id = req.thread_id or str(uuid.uuid4())
-    logger.info(f"API /emails/check - Initiating check for thread: {thread_id}")
+    logger.info(f"API /emails/check - Initiating check for user: {req.user_id}, thread: {thread_id}")
+    
+    email_user, email_pass = get_user_credentials(req.user_id)
+    if not email_user or not email_pass:
+        logger.error("Email credentials are not configured and default env variables are missing.")
+        raise HTTPException(
+            status_code=400,
+            detail="Email credentials not configured. Please use /users/configure first."
+        )
     
     try:
         # Run check command through agent
@@ -76,16 +155,19 @@ def api_check_emails(req: CheckEmailsRequest):
             "target_sender": None,
             "reply_instruction": None,
             "reply_draft": None,
-            "response": ""
+            "response": "",
+            "email_user": email_user,
+            "email_pass": email_pass
         })
         
         emails = result.get("emails", [])
         
-        # Save state to MongoDB
+        # Save state to MongoDB scoped by user_id
         sessions_col.update_one(
-            {"thread_id": thread_id},
+            {"user_id": req.user_id, "thread_id": thread_id},
             {
                 "$set": {
+                    "user_id": req.user_id,
                     "thread_id": thread_id,
                     "emails": emails,
                     "reply_draft": None,
@@ -109,15 +191,20 @@ def api_check_emails(req: CheckEmailsRequest):
         raise HTTPException(status_code=500, detail=f"Failed to check emails: {str(e)}")
 
 @app.post("/emails/draft")
-def api_draft_reply(req: DraftReplyRequest):
+def api_draft_reply(req: DraftReplyRequest) -> dict:
     """
     Step 2: Generate a reply draft based on user-selected email ID and instructions.
     Saves the drafted text to MongoDB.
     """
-    logger.info(f"API /emails/draft - Initiating draft. Thread: {req.thread_id}, Email ID: {req.email_id}")
+    logger.info(f"API /emails/draft - Initiating draft for user: {req.user_id}, thread: {req.thread_id}, email_id: {req.email_id}")
     
-    # Retrieve session state from MongoDB
-    session = sessions_col.find_one({"thread_id": req.thread_id})
+    email_user, email_pass = get_user_credentials(req.user_id)
+    if not email_user or not email_pass:
+        logger.error("Email credentials are not configured and default env variables are missing.")
+        raise HTTPException(status_code=400, detail="Email credentials not configured.")
+        
+    # Retrieve session state from MongoDB scoped by user_id
+    session = sessions_col.find_one({"user_id": req.user_id, "thread_id": req.thread_id})
     if not session:
         logger.warning(f"API /emails/draft - Session thread '{req.thread_id}' not found.")
         raise HTTPException(status_code=404, detail="Session thread not found.")
@@ -152,7 +239,9 @@ def api_draft_reply(req: DraftReplyRequest):
             "target_sender": None,
             "reply_instruction": req.reply_instruction,
             "reply_draft": None,
-            "response": ""
+            "response": "",
+            "email_user": email_user,
+            "email_pass": email_pass
         })
         
         reply_draft = result.get("reply_draft")
@@ -164,7 +253,7 @@ def api_draft_reply(req: DraftReplyRequest):
             
         # Update MongoDB with the draft and select the specific email we are replying to
         sessions_col.update_one(
-            {"thread_id": req.thread_id},
+            {"user_id": req.user_id, "thread_id": req.thread_id},
             {
                 "$set": {
                     "reply_draft": reply_draft,
@@ -174,7 +263,7 @@ def api_draft_reply(req: DraftReplyRequest):
                 }
             }
         )
-        logger.info(f"API /emails/draft - Draft generated successfully. Status: waiting_for_send_approval")
+        logger.info("API /emails/draft - Draft generated successfully. Status: waiting_for_send_approval")
         
         return {
             "thread_id": req.thread_id,
@@ -189,16 +278,20 @@ def api_draft_reply(req: DraftReplyRequest):
         raise HTTPException(status_code=500, detail=f"Failed to draft reply: {str(e)}")
 
 @app.post("/emails/send")
-def api_send_reply(req: SendReplyRequest):
+def api_send_reply(req: SendReplyRequest) -> dict:
     """
     Step 3: Human Approval Gate. Dispatches the email if approved, and updates status.
     """
-    logger.info(f"API /emails/send - Initiating send request for thread: {req.thread_id}")
+    logger.info(f"API /emails/send - Initiating send request for user: {req.user_id}, thread: {req.thread_id}")
     if not req.approve:
-        logger.info(f"API /emails/send - Send request cancelled by user.")
+        logger.info("API /emails/send - Send request cancelled by user.")
         return {"thread_id": req.thread_id, "status": "cancelled", "message": "Sending cancelled by user."}
         
-    session = sessions_col.find_one({"thread_id": req.thread_id})
+    email_user, email_pass = get_user_credentials(req.user_id)
+    if not email_user or not email_pass:
+        raise HTTPException(status_code=400, detail="Email credentials not configured.")
+
+    session = sessions_col.find_one({"user_id": req.user_id, "thread_id": req.thread_id})
     if not session:
         logger.warning(f"API /emails/send - Session thread '{req.thread_id}' not found.")
         raise HTTPException(status_code=404, detail="Session thread not found.")
@@ -221,12 +314,14 @@ def api_send_reply(req: SendReplyRequest):
             to_email=target_email["sender"],
             original_subject=target_email["subject"],
             original_msg_id=target_email["message_id"],
-            reply_body=reply_draft
+            reply_body=reply_draft,
+            email_user=email_user,
+            email_pass=email_pass
         )
         
         if success:
             sessions_col.update_one(
-                {"thread_id": req.thread_id},
+                {"user_id": req.user_id, "thread_id": req.thread_id},
                 {
                     "$set": {
                         "status": "sent",
@@ -249,17 +344,20 @@ def api_delete_email(req: DeleteEmailRequest) -> dict:
     Step 4: Delete an unwanted email. Moves it to Gmail's Trash folder via IMAP
     and removes it from the stored session emails in MongoDB.
     """
-    logger.info(f"API /emails/delete - Initiating deletion for thread: {req.thread_id}, email_id: {req.email_id}")
+    logger.info(f"API /emails/delete - Initiating deletion for user: {req.user_id}, thread: {req.thread_id}, email_id: {req.email_id}")
     
-    # Retrieve session state from MongoDB
-    session = sessions_col.find_one({"thread_id": req.thread_id})
+    email_user, email_pass = get_user_credentials(req.user_id)
+    if not email_user or not email_pass:
+        raise HTTPException(status_code=400, detail="Email credentials not configured.")
+
+    session = sessions_col.find_one({"user_id": req.user_id, "thread_id": req.thread_id})
     if not session:
         logger.warning(f"API /emails/delete - Session thread '{req.thread_id}' not found.")
         raise HTTPException(status_code=404, detail="Session thread not found.")
         
     try:
         # Move email to trash via IMAP
-        delete_email_by_id(req.email_id)
+        delete_email_by_id(req.email_id, email_user=email_user, email_pass=email_pass)
         
         # Filter out the deleted email from the session list
         emails = session.get("emails", [])
@@ -278,7 +376,7 @@ def api_delete_email(req: DeleteEmailRequest) -> dict:
             
         # Save updated state to MongoDB
         sessions_col.update_one(
-            {"thread_id": req.thread_id},
+            {"user_id": req.user_id, "thread_id": req.thread_id},
             {
                 "$set": {
                     "emails": updated_emails,

@@ -1,14 +1,14 @@
-import os
 import logging
-import re
-from typing import TypedDict, List, Optional, Literal, Annotated
-from pydantic import BaseModel, Field
 import operator
+import os
+import re
+from typing import Annotated, List, Literal, Optional, TypedDict
 
-from langchain_groq import ChatGroq
-from langchain_core.messages import SystemMessage, HumanMessage
-from langgraph.graph import StateGraph, START, END
 from dotenv import load_dotenv, find_dotenv
+from langchain_core.messages import SystemMessage, HumanMessage
+from langchain_groq import ChatGroq
+from langgraph.graph import StateGraph, START, END
+from pydantic import BaseModel, Field
 
 # Updated import to use the new package structure
 from app.utils import fetch_unread_emails, send_reply
@@ -76,6 +76,8 @@ class EmailAgentState(TypedDict):
     emails: List[EmailMessage]
     reply_draft: Optional[str]
     response: str
+    email_user: Optional[str]
+    email_pass: Optional[str]
 
 # -----------------------------
 # 2) Graph Nodes
@@ -125,7 +127,9 @@ def fetch_emails_node(state: EmailAgentState) -> dict:
         return {}
     
     try:
-        emails_list = fetch_unread_emails(limit=5)
+        email_user = state.get("email_user")
+        email_pass = state.get("email_pass")
+        emails_list = fetch_unread_emails(email_user=email_user, email_pass=email_pass, limit=5)
         processed_emails = []
         for em in emails_list:
             word_count = len(em["body"].split())
@@ -203,7 +207,9 @@ def draft_reply_node(state: EmailAgentState) -> dict:
     if not emails:
         logger.info("No emails in state. Fetching recent emails from Gmail inbox to find target...")
         try:
-            emails = fetch_unread_emails(limit=10)
+            email_user = state.get("email_user")
+            email_pass = state.get("email_pass")
+            emails = fetch_unread_emails(email_user=email_user, email_pass=email_pass, limit=10)
         except Exception as e:
             logger.error(f"Error accessing inbox during reply drafting: {e}", exc_info=True)
             return {"response": f"Could not access your inbox to find the email: {str(e)}"}
