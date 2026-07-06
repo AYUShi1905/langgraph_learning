@@ -11,7 +11,7 @@ from langgraph.graph import StateGraph, START, END
 from pydantic import BaseModel, Field
 
 # Updated import to use the new package structure
-from app.utils import fetch_unread_emails, send_reply
+from app.utils import fetch_unread_emails, send_reply, delete_email_by_id
 
 # Initialize logger for the backend
 logger = logging.getLogger("email_agent.backend")
@@ -50,17 +50,17 @@ class EmailMessage(TypedDict):
     word_count: int
 
 class EmailActionIntent(BaseModel):
-    action: Literal["check", "reply", "other"] = Field(
+    action: Literal["check", "reply", "send", "delete", "other"] = Field(
         ..., 
-        description="The action the user wants to perform. 'check' for checking emails, 'reply' for responding to an email, or 'other'."
+        description="The action the user wants to perform. 'check' for checking emails, 'reply' for responding/drafting, 'send' for sending the draft, 'delete' for deleting an email, or 'other' for general chat."
     )
     target_email_id: Optional[str] = Field(
         None, 
-        description="If action is 'reply', the ID of the email to reply to (e.g. '1', '2' or full message ID)."
+        description="If action is 'reply' or 'delete', the ID or index of the email (e.g. '1', '2', 'first', 'last' or full message ID)."
     )
     target_sender: Optional[str] = Field(
         None,
-        description="If action is 'reply', the name/email of the sender they want to reply to (if no specific ID given)."
+        description="If action is 'reply' or 'delete', the name/email of the sender they want to target (if no specific ID given)."
     )
     reply_instruction: Optional[str] = Field(
         None, 
@@ -69,7 +69,7 @@ class EmailActionIntent(BaseModel):
 
 class EmailAgentState(TypedDict):
     user_query: str
-    action: str  # "check", "reply", "other"
+    action: str  # "check", "reply", "send", "delete", "other"
     target_email_id: Optional[str]
     target_sender: Optional[str]
     reply_instruction: Optional[str]
@@ -78,6 +78,59 @@ class EmailAgentState(TypedDict):
     response: str
     email_user: Optional[str]
     email_pass: Optional[str]
+
+# -----------------------------
+# Helper function for matching email
+# -----------------------------
+def resolve_target_email(target_id: Optional[str], target_sender: Optional[str], emails: List[EmailMessage]) -> Optional[EmailMessage]:
+    """
+    Tries to find a matching email from the list by sender, numerical index, or exact ID.
+    """
+    if not emails:
+        return None
+
+    # 1. Try to find by sender name/email
+    if target_sender:
+        logger.info(f"Resolving target email by sender: {target_sender}")
+        for em in emails:
+            if target_sender.lower() in em.get("sender", "").lower():
+                return em
+
+    if not target_id:
+        return None
+
+    target_id_str = str(target_id).strip().lower()
+
+    # 2. Try to find by numerical/positional index
+    index_map = {
+        "first": 0, "1st": 0, "one": 0, "1": 0,
+        "second": 1, "2nd": 1, "two": 1, "2": 1,
+        "third": 2, "3rd": 2, "three": 2, "3": 2,
+        "fourth": 3, "4th": 3, "four": 3, "4": 3,
+        "fifth": 4, "5th": 4, "five": 4, "5": 4,
+        "last": -1
+    }
+    
+    if target_id_str in index_map:
+        idx = index_map[target_id_str]
+        if idx == -1:
+            return emails[-1]
+        elif 0 <= idx < len(emails):
+            return emails[idx]
+
+    # 3. If target_id is digit (e.g. index 6 or actual sequence ID)
+    if target_id_str.isdigit():
+        val = int(target_id_str)
+        # Check if it could be a 1-based index in the emails list
+        if 1 <= val <= len(emails):
+            return emails[val - 1]
+            
+    # 4. Try to match the exact ID or message_id
+    for em in emails:
+        if str(em.get("id")) == target_id_str or target_id_str in em.get("message_id", "").lower():
+            return em
+            
+    return None
 
 # -----------------------------
 # 2) Graph Nodes
@@ -91,8 +144,13 @@ def parse_intent_node(state: EmailAgentState) -> dict:
     structured_llm = llm.with_structured_output(EmailActionIntent)
     
     system_prompt = (
-        "You are an AI Email Assistant. Your job is to classify the user's intent. "
-        "The user can ask to check for new/unread emails or ask to reply to an email. "
+        "You are an AI Email Assistant. Your job is to classify the user's intent.\n"
+        "Possible actions:\n"
+        "- 'check': The user wants to check/fetch unread/new emails.\n"
+        "- 'reply': The user wants to write/draft/respond to an email (needs reply_instruction).\n"
+        "- 'send': The user wants to send, approve, confirm, or dispatch a drafted reply.\n"
+        "- 'delete': The user wants to delete, trash, or discard a specific email.\n"
+        "- 'other': General conversation, greeting, or helper queries.\n"
         "Extract details accordingly."
     )
     
@@ -214,20 +272,8 @@ def draft_reply_node(state: EmailAgentState) -> dict:
             logger.error(f"Error accessing inbox during reply drafting: {e}", exc_info=True)
             return {"response": f"Could not access your inbox to find the email: {str(e)}"}
             
-    # Find matching email
-    selected_email = None
-    if target_id:
-        logger.info(f"Searching for target email with ID: {target_id}")
-        for em in emails:
-            if str(em.get("id")) == str(target_id) or target_id in em.get("message_id", ""):
-                selected_email = em
-                break
-    elif target_sender:
-        logger.info(f"Searching for target email with sender: {target_sender}")
-        for em in emails:
-            if target_sender.lower() in em.get("sender", "").lower():
-                selected_email = em
-                break
+    # Find matching email using helper
+    selected_email = resolve_target_email(target_id, target_sender, emails)
                 
     # Fallback to the latest email if no match found but unread emails exist
     if not selected_email and emails:
@@ -287,6 +333,82 @@ def draft_reply_node(state: EmailAgentState) -> dict:
         logger.error(f"Error during draft generation: {e}", exc_info=True)
         return {"response": f"Failed to draft a reply: {str(e)}"}
 
+def send_email_node(state: EmailAgentState) -> dict:
+    """
+    Sends the drafted reply email using SMTP.
+    """
+    logger.info("NODE: send_email_node - Triggered.")
+    if state.get("action") != "send":
+        return {}
+        
+    email_user = state.get("email_user")
+    email_pass = state.get("email_pass")
+    emails = state.get("emails", [])
+    reply_draft = state.get("reply_draft")
+    
+    if not reply_draft:
+        logger.warning("No reply draft to send.")
+        return {"response": "I couldn't find any active reply draft to send. Please draft one first!"}
+        
+    if not emails:
+        logger.warning("No target email selected for sending reply.")
+        return {"response": "I couldn't find which email this reply belongs to. Please draft a reply first."}
+        
+    target_email = emails[0]
+    
+    try:
+        success = send_reply(
+            to_email=target_email["sender"],
+            original_subject=target_email["subject"],
+            original_msg_id=target_email["message_id"],
+            reply_body=reply_draft,
+            email_user=email_user,
+            email_pass=email_pass
+        )
+        if success:
+            logger.info("Email sent successfully via send_email_node.")
+            return {
+                "response": "🚀 Email sent successfully!",
+                "reply_draft": None  # Clear the draft after sending
+            }
+        else:
+            raise Exception("SMTP send function returned False")
+    except Exception as e:
+        logger.error(f"Error in send_email_node: {e}", exc_info=True)
+        return {"response": f"Failed to send email: {str(e)}"}
+
+def delete_email_node(state: EmailAgentState) -> dict:
+    """
+    Deletes the target email by moving it to the trash.
+    """
+    logger.info("NODE: delete_email_node - Triggered.")
+    if state.get("action") != "delete":
+        return {}
+        
+    target_id = state.get("target_email_id")
+    target_sender = state.get("target_sender")
+    email_user = state.get("email_user")
+    email_pass = state.get("email_pass")
+    emails = state.get("emails", [])
+    
+    selected_email = resolve_target_email(target_id, target_sender, emails)
+            
+    if not selected_email:
+        return {"response": "I couldn't identify which email you want to delete. Please specify the email ID or sender."}
+        
+    try:
+        delete_email_by_id(selected_email["id"], email_user=email_user, email_pass=email_pass)
+        # Filter out the deleted email from the list
+        updated_emails = [e for e in emails if e["id"] != selected_email["id"]]
+        logger.info(f"Email ID {selected_email['id']} successfully deleted.")
+        return {
+            "emails": updated_emails,
+            "response": f"🗑️ Moved email from **{selected_email['sender']}** with subject *'{selected_email['subject']}'* to Trash."
+        }
+    except Exception as e:
+        logger.error(f"Error in delete_email_node: {e}", exc_info=True)
+        return {"response": f"Failed to delete email: {str(e)}"}
+
 def format_output_node(state: EmailAgentState) -> dict:
     """
     Formats the final response based on the action taken.
@@ -334,6 +456,10 @@ def format_output_node(state: EmailAgentState) -> dict:
         ]
         return {"response": "\n".join(output)}
         
+    elif action in ("send", "delete"):
+        resp = state.get("response", "Action completed successfully.")
+        return {"response": resp}
+        
     elif action == "other":
         resp = state.get("response", "I can help you check unread emails or draft replies. Try asking 'check for mails'!")
         return {"response": resp}
@@ -344,13 +470,17 @@ def format_output_node(state: EmailAgentState) -> dict:
 # 3) Workflow Router Decision
 # -----------------------------
 
-def route_action(state: EmailAgentState) -> Literal["fetch_emails", "draft_reply", "format_output"]:
+def route_action(state: EmailAgentState) -> Literal["fetch_emails", "draft_reply", "send_email", "delete_email", "format_output"]:
     action = state.get("action")
     logger.info(f"ROUTER: Routing action decision based on: '{action}'")
     if action == "check":
         return "fetch_emails"
     elif action == "reply":
         return "draft_reply"
+    elif action == "send":
+        return "send_email"
+    elif action == "delete":
+        return "delete_email"
     else:
         return "format_output"
 
@@ -365,6 +495,8 @@ graph.add_node("parse_intent", parse_intent_node)
 graph.add_node("fetch_emails", fetch_emails_node)
 graph.add_node("summarize_emails", summarize_emails_node)
 graph.add_node("draft_reply", draft_reply_node)
+graph.add_node("send_email", send_email_node)
+graph.add_node("delete_email", delete_email_node)
 graph.add_node("format_output", format_output_node)
 
 # Build connections
@@ -375,13 +507,18 @@ graph.add_conditional_edges(
     {
         "fetch_emails": "fetch_emails",
         "draft_reply": "draft_reply",
+        "send_email": "send_email",
+        "delete_email": "delete_email",
         "format_output": "format_output"
     }
 )
 graph.add_edge("fetch_emails", "summarize_emails")
 graph.add_edge("summarize_emails", "format_output")
 graph.add_edge("draft_reply", "format_output")
+graph.add_edge("send_email", "format_output")
+graph.add_edge("delete_email", "format_output")
 graph.add_edge("format_output", END)
 
 email_agent = graph.compile()
 logger.info("LangGraph Email Agent workflow compiled successfully.")
+
